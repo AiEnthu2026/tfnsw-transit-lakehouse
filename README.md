@@ -118,7 +118,7 @@ Snapshotted Delta file layout across bronze, silver and gold after 13 days of li
 
 **Solo-build trade-offs**
 - One workspace with separate catalogs per stage, not separate workspaces.
-- A personal access token for CI, not a service principal with OIDC, and no required reviewers between stages.
+- A personal access token for CI, not a service principal with OIDC. A required reviewer protects the prod environment only.
 - A Network Security Perimeter instead of VNet injection or Private Link.
 - Realtime Bronze is a polling notebook, with LDP for Silver and Gold. An LDP-native Bronze variant is kept in `ldp_pipelines/realtime/bronze.py`.
 - The workspace host is committed in `databricks.yml` on purpose, so a misconfigured CI variable cannot send a deploy elsewhere. It is an identifier, not a credential.
