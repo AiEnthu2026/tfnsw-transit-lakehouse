@@ -47,7 +47,7 @@ Every schedule defaults to paused in every target (`capture_schedule_status`, `p
 | `notebooks/`, `ingestion/` | Notebooks the jobs still run: the streaming Bronze ingestion and the BI views publish step |
 | `legacy/` | Retired notebook-based Silver and Gold, the old upsert functions and their tests, kept as reference (see Evolution) |
 | `tests/` | `unit`, `integration` and `e2e` tiers, run on Databricks by `runtests.ipynb` |
-| `terraform/` | Azure infrastructure |
+| `terraform/` | Azure infrastructure, one file per area (storage, Databricks, Key Vault, monitoring, network) |
 | `.github/` | Workflows for each gate, and exported branch rulesets |
 | `powerbi/` | An earlier dashboard (`.pbix`, Sydney Trains only) and a PDF snapshot |
 | `docs/` | Sample variable overrides and Power BI report snapshots |
