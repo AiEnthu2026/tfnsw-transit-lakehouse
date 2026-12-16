@@ -60,3 +60,30 @@ resource "azurerm_key_vault_secret" "eventhub_listen" {
   key_vault_id = azurerm_key_vault.main.id
   depends_on   = [azurerm_role_assignment.self_keyvault_admin]
 }
+
+resource "azurerm_eventhub" "vehicle_positions_test" {
+  count             = var.enable_streaming ? 1 : 0
+  name              = "vehicle-positions-test"
+  namespace_id      = azurerm_eventhub_namespace.main[0].id
+  partition_count   = 2
+  message_retention = 1
+}
+
+resource "azurerm_eventhub_authorization_rule" "test_send_listen" {
+  count               = var.enable_streaming ? 1 : 0
+  name                = "integration-test"
+  namespace_name      = azurerm_eventhub_namespace.main[0].name
+  eventhub_name       = azurerm_eventhub.vehicle_positions_test[0].name
+  resource_group_name = azurerm_resource_group.main.name
+  send                = true
+  listen              = true
+  manage              = false
+}
+
+resource "azurerm_key_vault_secret" "eventhub_test" {
+  count        = var.enable_streaming ? 1 : 0
+  name         = "eventhub-test-connection-string"
+  value        = azurerm_eventhub_authorization_rule.test_send_listen[0].primary_connection_string
+  key_vault_id = azurerm_key_vault.main.id
+  depends_on   = [azurerm_role_assignment.self_keyvault_admin]
+}
