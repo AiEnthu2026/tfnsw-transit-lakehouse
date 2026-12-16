@@ -7,3 +7,9 @@ feeds:
   vehicle_positions:
     topic: vehicle-positions
     key_expr: "coalesce(get_json_object(raw_json, '$.vehicle.id'), entity_id)"
+
+consume:
+  secret_scope: tfnsw-secrets
+  listen_secret: eventhub-listen-connection-string
+  group_id: spark-bronze
+  max_offsets_per_trigger: 50000
