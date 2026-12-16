@@ -39,6 +39,9 @@ variables:
   ingest_mode:
     description: Capture ingest path - batch writes Bronze directly, stream publishes vehicle positions to Event Hubs
     default: batch
+  consumer_trigger_status:
+    description: Whether the Event Hubs consumer wakes on capture run-log updates
+    default: PAUSED
 
 targets:
   dev:
