@@ -41,6 +41,8 @@ resources:
           default: ${var.capture_poll_duration_seconds}
         - name: poll_interval_seconds
           default: ${var.capture_poll_interval_seconds}
+        - name: ingest_mode
+          default: ${var.ingest_mode}
       environments:
         - environment_key: streaming_env
           spec:

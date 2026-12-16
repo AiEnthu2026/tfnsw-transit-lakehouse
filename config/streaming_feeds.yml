@@ -1,0 +1,9 @@
+publish:
+  secret_scope: tfnsw-secrets
+  send_secret: eventhub-send-connection-string
+  max_consecutive_failures: 3
+
+feeds:
+  vehicle_positions:
+    topic: vehicle-positions
+    key_expr: "coalesce(get_json_object(raw_json, '$.vehicle.id'), entity_id)"
