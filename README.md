@@ -162,6 +162,7 @@ Snapshotted Delta file layout across bronze, silver and gold after 13 days of li
 - The message schema is a shared Python definition, not a schema registry.
 - The consumer processes feeds one after another, and the capture still runs as bounded hourly windows.
 - Integration tests share the staging catalog, and their synthetic vehicles (the `TEST_V_CDC_` prefix) stay in staging Bronze.
+- Event Hubs topics are shared across bundle targets, so stream mode runs in one environment at a time (dev); per-environment topics would allow more.
 
 **Data limitations** (observed Oct 26 – Nov 8, 2026)
 - **Coverage is windowed.** Capture runs 11 hours a day, so a full day is 11 captured hours. No capture on Oct 31 (platform outage); Oct 30, Nov 1 and Nov 7 are partial days.
