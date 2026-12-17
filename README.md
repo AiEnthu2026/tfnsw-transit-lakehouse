@@ -1,13 +1,16 @@
 # TfNSW Transit Lakehouse
 
-A Databricks lakehouse for Sydney Trains and Sydney Metro GTFS data (static timetables and realtime vehicle positions and trip updates) from Transport for NSW Open Data. It follows a medallion design on Unity Catalog, uses Lakeflow Declarative Pipelines (LDP), is deployed with Databricks Asset Bundles, provisioned with Terraform, and promoted through gated CI/CD.
+A Databricks lakehouse for Sydney Trains and Sydney Metro GTFS data (static timetables and realtime vehicle positions and trip updates) from Transport for NSW Open Data. It follows a medallion design on Unity Catalog, uses Lakeflow Declarative Pipelines (LDP), streams realtime data through Azure Event Hubs' Kafka endpoint, is deployed with Databricks Asset Bundles, provisioned with Terraform, and promoted through gated CI/CD.
 
 > Contributions are not open at this time.
 
 ## What it does
 
 - **Static GTFS (daily refresh):** a job downloads the GTFS static feeds (Sydney Trains from the v1 endpoint, Metro from v2) into a landing volume, then an LDP pipeline builds Bronze and Silver for routes, trips, stops and the other static entities. It is scheduled at 21:30 Sydney time, ahead of the nightly processing run, because Gold resolves route, stop and destination names when it processes a row.
-- **Realtime capture:** a scheduled job polls the GTFS-realtime feeds for both modes and appends the raw rows to Bronze. One 55-minute run (a poll every 30 seconds) starts at each of the hours 06–10, 12 and 15–19 Sydney time, 11 hours a day. Each run writes one row per feed to `bronze_streaming_run_log` (polls attempted, polls failed, rows written) and fails the job if a feed returns no rows or too many polls fail.
+- **Realtime capture:** a scheduled job polls the GTFS-realtime feeds for both modes. One 55-minute run (a poll every 30 seconds) starts at each of the hours 06–10, 12 and 15–19 Sydney time, 11 hours a day. Each run writes one row per feed to `bronze_streaming_run_log` (polls attempted, polls failed, rows written) and fails the job if a feed returns no rows or too many polls fail. The capture has two ingest modes, set by the `ingest_mode` parameter:
+  - **batch:** rows are collected in memory and appended to Bronze once at the end of the run.
+  - **stream:** each poll is published to Event Hubs as it happens, one message per entity, and a separate consumer job lands the messages in Bronze.
+- **Stream consumer:** a job triggered by updates to the run log, so it wakes when a capture run finishes. It reads each feed's topic with Structured Streaming (`availableNow`), writes valid messages to the same Bronze tables as the batch path, and sends messages that cannot be parsed to a `_quarantine` table.
 - **Realtime processing:** a nightly job (22:00) runs the realtime LDP pipeline, which builds Silver (with data-quality expectations and quarantine tables) and Gold, then publishes the BI views.
 - **Current position:** the latest position per vehicle uses LDP auto CDC (SCD Type 1), keyed on vehicle and sequenced by position timestamp, so a late-arriving stale row can never overwrite a newer one.
 - **Gold and BI:** enriched vehicle-position and trip-delay tables, plus BI views (latest observation per trip and stop, service profile, route delay summary, delay hotspots, cancellations, busiest stations, destinations, Metro headway regularity, current vehicle positions, capture coverage, data trust and network regime) feed a Power BI report.
@@ -18,7 +21,13 @@ A Databricks lakehouse for Sydney Trains and Sydney Metro GTFS data (static time
 flowchart LR
   A[TfNSW Open Data<br/>GTFS static] --> B[Static job<br/>21:30 daily] --> C[(Bronze static)]
   C --> D[LDP static pipeline<br/>Silver dimensions]
-  E[TfNSW Open Data<br/>GTFS realtime] --> F[Capture job<br/>polling runs] --> G[(Bronze realtime)]
+  E[TfNSW Open Data<br/>GTFS realtime] --> F[Capture job<br/>polling runs]
+  F -->|batch mode| G[(Bronze realtime)]
+  F -->|stream mode,<br/>per poll| K[[Azure Event Hubs<br/>Kafka endpoint]]
+  F -.->|run log update| L[Consumer job<br/>table update trigger]
+  K --> L
+  L -->|valid| G
+  L -->|unparseable| Q[(Bronze quarantine)]
   G --> H[LDP realtime pipeline<br/>Silver, quarantine,<br/>auto CDC current position]
   D --> I[Gold enriched tables<br/>and BI views]
   H --> I
@@ -30,24 +39,26 @@ flowchart LR
 | Job | Schedule (Australia/Sydney) | What it does |
 |---|---|---|
 | `tfnsw_static_refresh` | Daily 21:30 | Provisions the environment, downloads the static feeds, runs the static pipeline |
-| `tfnsw_realtime_capture` | Hours 06–10, 12, 15–19 | Polls the realtime feeds for 55 minutes, appends to Bronze, writes the run log |
+| `tfnsw_realtime_capture` | Hours 06–10, 12, 15–19 | Polls the realtime feeds for 55 minutes; in batch mode appends to Bronze, in stream mode publishes to Event Hubs; writes the run log |
+| `tfnsw_stream_consumer` | Table update trigger on `bronze_streaming_run_log` | Reads each feed's topic since its last checkpoint, lands valid messages in Bronze, quarantines the rest, writes the consumer log |
 | `tfnsw_realtime_process` | Daily 22:00 | Runs the realtime pipeline (Silver, Gold), then publishes the BI views |
 
-Every schedule defaults to paused in every target (`capture_schedule_status`, `process_schedule_status`, `static_schedule_status`). A target unpauses the ones it needs. The capture job takes `poll_duration_seconds` (default 3300) and `poll_interval_seconds` (default 30) as parameters, so a short run is a parameter override.
+Every schedule and trigger defaults to paused in every target (`capture_schedule_status`, `consumer_trigger_status`, `process_schedule_status`, `static_schedule_status`). A target unpauses the ones it needs. `ingest_mode` defaults to `batch`. The capture job takes `poll_duration_seconds` (default 3300), `poll_interval_seconds` (default 30) and `ingest_mode` as parameters, so a short run or a stream run is a parameter override.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `databricks.yml`, `resources/` | Asset Bundle config: static and realtime jobs and pipelines, and the test-suite job |
+| `databricks.yml`, `resources/` | Asset Bundle config: static and realtime jobs and pipelines, the stream consumer job, and the test-suite job |
+| `config/` | `streaming_feeds.yml`: the streamed feeds (topic and partition key per feed) and the publish and consume settings, read by both Terraform and the notebooks |
 | `ldp_pipelines/` | LDP pipeline code for static and realtime |
-| `utils/` | Pure transform functions used by the pipelines and unit tests |
+| `utils/` | Pure functions used by the pipelines, notebooks and tests: transforms, feed schemas, Event Hubs connection settings and the stream message validity rule |
 | `commonsetup/` | One-time environment provisioning and shared config notebooks |
 | `download/` | GTFS static download notebook |
-| `notebooks/`, `ingestion/` | Notebooks the jobs still run: the streaming Bronze ingestion and the BI views publish step |
+| `notebooks/`, `ingestion/` | Notebooks the jobs still run: the realtime capture, the stream consumer and the BI views publish step |
 | `legacy/` | Retired notebook-based Silver and Gold, the old upsert functions and their tests, kept as reference (see Evolution) |
 | `tests/` | `unit`, `integration` and `e2e` tiers, run on Databricks by `runtests.ipynb` |
-| `terraform/` | Azure infrastructure, one file per area (storage, Databricks, Key Vault, monitoring, network) |
+| `terraform/` | Azure infrastructure, one file per area (storage, Databricks, Key Vault, monitoring, network, Event Hubs) |
 | `.github/` | Workflows for each gate, and exported branch rulesets |
 | `powerbi/` | An earlier dashboard (`.pbix`, Sydney Trains only) and a PDF snapshot |
 | `docs/` | Sample variable overrides and Power BI report snapshots |
@@ -58,8 +69,8 @@ Work moves `develop` → `staging` → `main`, and each hop is gated by a differ
 
 | Event | Gate | What runs |
 |---|---|---|
-| Push to `develop` | Unit tests | Pure transform tests |
-| Pull request into `staging` | Integration tests | CDC "latest position wins" invariant, run against the real pipeline |
+| Push to `develop` | Unit tests | Pure function tests and the streaming config check |
+| Pull request into `staging` | Integration tests | CDC "latest position wins" invariant against the real pipeline, plus the Event Hubs round trip and quarantine checks on a dedicated test topic |
 | Pull request into `main` | End-to-end tests | The static job, then the capture job (a 15-minute poll window), then the process job, then checks that the Gold tables and BI views are queryable, plus data-quality checks |
 
 Branch rulesets (exported in `.github/rulesets/`) require pull requests, merge commits only, and the integration and e2e checks to pass, with no bypass actors. The bundle has `dev`, `staging` and `prod` targets, each with its own Unity Catalog catalog. GitHub environments hold the per-stage secrets.
@@ -68,20 +79,22 @@ Branch rulesets (exported in `.github/rulesets/`) require pull requests, merge c
 
 Terraform provisions the resource group, an ADLS Gen2 storage account, a Databricks access connector, a Premium (serverless) Databricks workspace, a Key Vault (RBAC authorisation, purge protection), Log Analytics with diagnostic settings, and a Network Security Perimeter. The perimeter enforces access to Key Vault; storage association is currently in transition (learning) mode.
 
+Event Hubs sits behind an `enable_streaming` toggle, so the namespace exists only while it is needed. Terraform reads the feed list from `config/streaming_feeds.yml` and creates, per feed, an event hub, a send-only and a listen-only key scoped to that hub, and Key Vault secrets for both keys (named `eventhub-<topic>-send` and `eventhub-<topic>-listen`). Databricks reads them through a Key Vault-backed secret scope. A separate `vehicle-positions-test` hub with its own key serves the integration tests, so test messages never reach a production topic or Bronze.
+
 ## Getting started
 
-1. Apply the Terraform in `terraform/` (copy your values into a git-ignored `terraform.tfvars`).
+1. Apply the Terraform in `terraform/` (copy your values into a git-ignored `terraform.tfvars`; set `enable_streaming = true` to create Event Hubs).
 2. Copy `docs/variable-overrides.json` to `.databricks/bundle/<target>/variable-overrides.json` and fill in your workspace host, storage account name and notification email.
 3. Run `commonsetup/00 provision environment` once per environment. It creates the catalog, schema and the landing and checkpoint volumes. The static job also runs it as its first task.
 4. `databricks bundle deploy -t dev`
-5. Run the static job, then the capture job, then the process job. For a short capture, pass `poll_duration_seconds` (for example 900) when you start it.
+5. Run the static job, then the capture job, then the process job. For a short capture, pass `poll_duration_seconds` (for example 900) when you start it. For a stream run, pass `ingest_mode=stream` and then run (or unpause the trigger of) the consumer job.
 
 New environments need step 3 first: the pipelines and tests assume the schema and volumes exist.
 
 ## Testing
 
-- **Unit:** the transform functions in `utils/`, with no cluster dependency beyond Spark.
-- **Integration:** seeds Bronze with a newer and a stale row for a uniquely named test vehicle, runs one realtime LDP pipeline update through the Databricks SDK, then checks that the update completed, both rows reached Silver, the current table holds exactly one row for the vehicle, and that row is the newer position. The tests never delete anything. The tier starts by running the static, capture and process jobs, so it works on a fresh environment.
+- **Unit:** the functions in `utils/`, with no cluster dependency beyond Spark, plus a check that `streaming_feeds.yml` has every required setting and that the secret naming convention matches the one Terraform uses.
+- **Integration:** seeds Bronze with a newer and a stale row for a uniquely named test vehicle, runs one realtime LDP pipeline update through the Databricks SDK, then checks that the update completed, both rows reached Silver, the current table holds exactly one row for the vehicle, and that row is the newer position. The tests never delete anything. The tier starts by running the static, capture and process jobs, so it works on a fresh environment. On the Event Hubs test topic it also publishes a batch of uniquely keyed messages and checks that every one comes back exactly once and parses into the shared schema, and it publishes a valid, a malformed and an incomplete message and checks that the same validity rule the consumer uses flags only the last two for quarantine. If Event Hubs is unreachable these tests fail; setting `EVENTHUB_REQUIRED=false` skips them with a visible reason instead.
 - **End-to-end:** runs the static job, the capture job (a 15-minute poll window) and the process job, then checks that the tables are populated, Bronze equals Silver plus quarantine for vehicle positions and trip updates, the current-position table has one row per vehicle, Gold row counts match Silver for vehicle positions and trip updates, the static dimension keys are unique, and no Gold trip delay has an unresolved stop name.
 
 ## Design decisions
@@ -98,7 +111,19 @@ New environments need step 3 first: the pipelines and tests assume the schema an
 - **BI views, not tables.** The views keep the latest observation per mode, service date, trip and stop, exclude non-passenger movements, and flag delays beyond six hours as implausible so the delay summaries leave them out. The service date comes from the feed's `start_date`, falling back to the poll time in Sydney.
 - **Metro and Sydney Trains are handled differently where the data differs.** Metro static uses the v2 feed, because the v1 IDs do not match the v2 realtime feed. Headway regularity is computed for Metro only: Sydney Trains carries scheduled times on a minority of stop updates, which would bias it. A network-regime view marks days when the number of Metro stations served changes.
 - **One table per entity, with a `gtfs_mode` column.** Adding buses later is a filter, not a UNION. Sydney Trains and Metro are active; buses are not.
-- **Each run writes once.** The notebook collects polls in memory for the whole window and appends once at the end, which avoids a small Delta write every 30 seconds. A crash mid-run loses that run's polls, and the failed run and its alert make the loss visible.
+- **Batch mode writes once per run.** The notebook collects polls in memory for the whole window and appends once at the end, which avoids a small Delta write every 30 seconds. A crash mid-run loses that run's polls, and the failed run and its alert make the loss visible. Stream mode removes that exposure.
+
+**Streaming**
+
+- **One feed config drives infrastructure and code.** `config/streaming_feeds.yml` lists each streamed feed with its topic and partition key. Terraform creates the hub, keys and secrets for each entry, and the capture and consumer notebooks read the same file, so adding a feed is one entry plus `terraform apply`. Trip updates were added this way with no code change.
+- **One message per entity, keyed for ordering.** Each vehicle position or trip update is its own JSON message. The key is chosen from what must stay in order downstream: the vehicle ID for positions and the trip ID for trip updates, with fallbacks so a key is never null. Keeping one entity per message also stays well under the Event Hubs message size limit.
+- **Least privilege per feed.** Each hub has its own send-only key for the capture job and listen-only key for the consumer. A leaked send key cannot read the stream, a leaked listen key cannot write to it, and one feed's keys cannot reach another feed.
+- **Both ingest paths land in the same Bronze tables.** The stream path writes the same columns as the batch path, so Silver, Gold and the BI views are unchanged whichever mode is running.
+- **Exactly-once into Bronze.** The consumer tracks offsets in a checkpoint per feed, and each micro-batch writes with Delta's idempotent `txnAppId` and `txnVersion` options, so a rerun after a crash does not duplicate rows. A rerun with nothing new reads zero rows. Duplicates from producer retries are absorbed by the Silver deduplication.
+- **Unparseable messages are quarantined, not dropped or failed.** A message is valid only if it parses and carries its required fields. The rest go to `bronze_gtfs_<feed>_quarantine` with the topic, partition, offset, key and raw value, and the count is written to the consumer log. The run continues.
+- **The consumer is woken by the capture, not run continuously.** A table update trigger on the run log starts the consumer after each capture run, with a short debounce. Bronze is updated about hourly by design; the data is held in Event Hubs from the moment each poll is published, so the hourly landing costs freshness, not safety. The consumer runs at most once at a time, so it never shares its checkpoint.
+- **Publish failures are counted, and repeated failures stop the run.** An occasional failed publish counts towards the same failed-poll threshold as a failed feed request. Three consecutive failed publishes fail the run straight away, so a broken key or network path does not keep polling with nowhere to send the data.
+- **Streaming infrastructure is toggled.** Event Hubs is created by `enable_streaming` and the capture defaults to batch, so streaming costs money only while it is in use.
 
 ## Engineering notes
 
@@ -123,6 +148,7 @@ Snapshotted Delta file layout across bronze, silver and gold after 13 days of li
 - Realtime Bronze is a polling notebook, with LDP for Silver and Gold. An LDP-native Bronze variant is kept in `ldp_pipelines/realtime/bronze.py`.
 - The workspace host is committed in `databricks.yml` on purpose, so a misconfigured CI variable cannot send a deploy elsewhere. It is an identifier, not a credential.
 - Job tasks run with `max_retries: 0`: a deterministic failure just repeats on retry, so a failing run should fail fast and alert.
+- Event Hubs keys are shared access signatures held in Key Vault, not Entra ID managed identities.
 
 **Known gaps**
 - Buses are not active; the schema is mode-aware.
@@ -131,7 +157,10 @@ Snapshotted Delta file layout across bronze, silver and gold after 13 days of li
 - Sydney Trains static comes from the v1 endpoint and Metro from v2.
 - Static Bronze tables have no `delta.appendOnly` property, and write access to Bronze is not restricted to the ingestion identity.
 - Static Bronze converts values with `try_cast`, so a malformed value becomes null and the original text is not kept.
-- Each realtime run writes once at the end, so a crash loses that run's polls.
+- In batch mode each realtime run writes once at the end, so a crash loses that run's polls. In stream mode a crash loses at most the poll in progress.
+- The capture tests in the integration and e2e tiers run in batch mode, so the stream path is not exercised end to end in CI; the integration tier covers the Event Hubs round trip and quarantine rule on the test topic.
+- The message schema is a shared Python definition, not a schema registry.
+- The consumer processes feeds one after another, and the capture still runs as bounded hourly windows.
 - Integration tests share the staging catalog, and their synthetic vehicles (the `TEST_V_CDC_` prefix) stay in staging Bronze.
 
 **Data limitations** (observed Oct 26 – Nov 8, 2026)
@@ -148,7 +177,7 @@ Snapshotted Delta file layout across bronze, silver and gold after 13 days of li
 
 ## Evolution
 
-The original notebook-based Silver and Gold, the batch Bronze notebooks and their MERGE upserts were replaced by LDP pipelines and moved to legacy/. Two notebooks remain live: the streaming Bronze ingestion and the BI views publish step.
+The original notebook-based Silver and Gold, the batch Bronze notebooks and their MERGE upserts were replaced by LDP pipelines and moved to legacy/. Three notebooks remain live: the realtime capture, the stream consumer and the BI views publish step. In December 2026 the capture gained a stream mode that publishes vehicle positions and trip updates to Event Hubs, with a separate consumer landing them in Bronze; batch mode remains the default.
 
 ## Dashboard
 
