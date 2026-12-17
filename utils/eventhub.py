@@ -9,3 +9,6 @@ def kafka_options(connection_string: str) -> dict:
             f'username="$ConnectionString" password="{connection_string}";'
         ),
     }
+
+def feed_secret_name(topic: str, role: str) -> str:
+    return f"eventhub-{topic}-{role}"
