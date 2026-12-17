@@ -11,3 +11,6 @@ feeds:
   vehicle_positions:
     topic: vehicle-positions
     key_expr: "coalesce(get_json_object(raw_json, '$.vehicle.id'), entity_id)"
+  trip_updates:
+    topic: trip-updates
+    key_expr: "coalesce(trip_id, vehicle_id, entity_id)"
