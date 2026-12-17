@@ -45,3 +45,18 @@ variable "adf_salesforce_resource_id" {
   type        = string
   sensitive   = true
 }
+
+variable "enable_streaming" {
+  type    = bool
+  default = false
+}
+
+variable "eventhub_partition_count" {
+  type    = number
+  default = 4
+}
+
+variable "eventhub_retention_days" {
+  type    = number
+  default = 1
+}

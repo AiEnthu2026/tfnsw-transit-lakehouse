@@ -21,6 +21,36 @@ resources:
             - on-update-fatal-failure
 
   jobs:
+    tfnsw_stream_consumer:
+      name: tfnsw_stream_consumer_${bundle.target}
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      trigger:
+        pause_status: ${var.consumer_trigger_status}
+        table_update:
+          table_names:
+            - ${var.catalog_name}.${var.schema_name}.bronze_streaming_run_log
+          wait_after_last_change_seconds: 60
+      email_notifications:
+        on_failure:
+          - ${var.notification_email}
+      parameters:
+        - name: catalog_name
+          default: ${var.catalog_name}
+      environments:
+        - environment_key: consumer_env
+          spec:
+            client: "1"
+            dependencies:
+              - -r ../requirements.txt
+      tasks:
+        - task_key: bronze_stream_consumer
+          max_retries: 0
+          notebook_task:
+            notebook_path: "../ingestion/bronze/02c Bronze Stream consumer.ipynb"
+          environment_key: consumer_env
+
     tfnsw_realtime_capture:
       name: tfnsw_realtime_capture_${bundle.target}
       max_concurrent_runs: 1
@@ -41,6 +71,8 @@ resources:
           default: ${var.capture_poll_duration_seconds}
         - name: poll_interval_seconds
           default: ${var.capture_poll_interval_seconds}
+        - name: ingest_mode
+          default: ${var.ingest_mode}
       environments:
         - environment_key: streaming_env
           spec:

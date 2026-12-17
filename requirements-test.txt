@@ -1,2 +1,3 @@
 pytest==9.1.1
 databricks-sdk
+pyyaml==6.0.5
