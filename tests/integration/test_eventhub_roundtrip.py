@@ -1,26 +1,14 @@
-import os, sys, json, uuid
-import pytest
+import json, uuid
 from pyspark.sql import functions as F
-from databricks.sdk.runtime import dbutils
+
+from utils.schemas import SCHEMAS
 
 TEST_TOPIC = "vehicle-positions-test"
 N = 10
 
 
-def test_eventhub_round_trip(bundle_root):
-    sys.path.insert(0, str(bundle_root))
-    from utils.eventhub import kafka_options
-    from utils.schemas import SCHEMAS
-
-    required = os.environ.get("EVENTHUB_REQUIRED", "true").lower() == "true"
-    try:
-        conn = dbutils.secrets.get("tfnsw-secrets", "eventhub-test-connection-string")
-    except Exception as e:
-        if required:
-            pytest.fail(f"FAIL: Event Hubs test secret unavailable: {e}")
-        pytest.skip("Event Hubs disabled for this environment (EVENTHUB_REQUIRED=false)")
-    opts = kafka_options(conn)
-
+def test_eventhub_round_trip(eventhub_test_options):
+    
     run_id = uuid.uuid4().hex[:12]
     prefix = f"TEST_EH_{run_id}_"
     rows = [(f"{prefix}{i}", "sydneytrains", f"E{i}", json.dumps({"vehicle": {"id": f"{prefix}{i}"}}))
@@ -28,10 +16,10 @@ def test_eventhub_round_trip(bundle_root):
     sent = (spark.createDataFrame(rows, "key STRING, gtfs_mode STRING, entity_id STRING, raw_json STRING")
             .withColumn("poll_timestamp", F.current_timestamp()))
     (sent.select("key", F.to_json(F.struct("gtfs_mode", "entity_id", "poll_timestamp", "raw_json")).alias("value"))
-        .write.format("kafka").options(**opts)
+        .write.format("kafka").options(**eventhub_test_options)
         .option("topic", TEST_TOPIC).option("kafka.acks", "all").save())
 
-    back = (spark.read.format("kafka").options(**opts)
+    back = (spark.read.format("kafka").options(**eventhub_test_options)
             .option("subscribe", TEST_TOPIC)
             .option("startingOffsets", "earliest").option("endingOffsets", "latest")
             .load()
