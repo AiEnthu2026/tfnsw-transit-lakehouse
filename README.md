@@ -125,6 +125,21 @@ New environments need step 3 first: the pipelines and tests assume the schema an
 - **Publish failures are counted, and repeated failures stop the run.** An occasional failed publish counts towards the same failed-poll threshold as a failed feed request. Three consecutive failed publishes fail the run straight away, so a broken key or network path does not keep polling with nowhere to send the data.
 - **Streaming infrastructure is toggled.** Event Hubs is created by `enable_streaming` and the capture defaults to batch, so streaming costs money only while it is in use.
 
+**Soak test**
+
+One day in stream mode at a 10-second poll interval, scheduled around demand: the morning peak and shoulders (06:00–10:00), a midday check (12:00) and the evening peak and shoulders (15:00–19:00), giving 11 capture runs of about 53 minutes.
+
+| | Vehicle positions | Trip updates |
+|---|---|---|
+| Published to Event Hubs | 756,245 | 1,491,328 |
+| Landed in Bronze | 756,245 | 1,491,328 |
+| Quarantined | 0 | 0 |
+
+- Published and landed counts reconcile exactly, with no failed polls or publishes; all 24 job runs succeeded.
+- One consumer run per capture run, started by the run-log table update; data lands in Bronze about 3 minutes after a capture ends.
+- Peak hour (17:00–18:00): 74,430 vehicle positions and 152,256 trip updates, about 73 messages per second, under 10% of one Event Hubs throughput unit's event limit.
+- Cost for the day: about US$28 at Databricks list price, 81% of it the capture job; Event Hubs about A$2.
+
 ## Engineering notes
 
 Things that went wrong on the way to a green `main`, and what they changed:
@@ -163,6 +178,7 @@ Snapshotted Delta file layout across bronze, silver and gold after 13 days of li
 - The consumer processes feeds one after another, and the capture still runs as bounded hourly windows.
 - Integration tests share the staging catalog, and their synthetic vehicles (the `TEST_V_CDC_` prefix) stay in staging Bronze.
 - Event Hubs topics are shared across bundle targets, so stream mode runs in one environment at a time (dev); per-environment topics would allow more.
+- The producer runs on Spark serverless for the whole capture window, which is most of the streaming cost; a lightweight producer (for example, a container app) would cost far less, with Spark kept for the consumer.
 
 **Data limitations** (observed Oct 26 – Nov 8, 2026)
 - **Coverage is windowed.** Capture runs 11 hours a day, so a full day is 11 captured hours. No capture on Oct 31 (platform outage); Oct 30, Nov 1 and Nov 7 are partial days.
@@ -179,6 +195,8 @@ Snapshotted Delta file layout across bronze, silver and gold after 13 days of li
 ## Evolution
 
 The original notebook-based Silver and Gold, the batch Bronze notebooks and their MERGE upserts were replaced by LDP pipelines and moved to legacy/. Three notebooks remain live: the realtime capture, the stream consumer and the BI views publish step. In December 2026 the capture gained a stream mode that publishes vehicle positions and trip updates to Event Hubs, with a separate consumer landing them in Bronze; batch mode remains the default.
+
+A one-day soak test reconciled 2.25 million published and landed messages exactly.
 
 ## Dashboard
 
